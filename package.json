@@ -1,8 +1,8 @@
 {
   "name": "marawan-dump",
-  "version": "7.0.0",
+  "version": "8.0.0",
   "private": true,
-  "description": "MARAWAN APP V7 - browser-assisted public website snapshot and static source analysis",
+  "description": "MARAWAN APP V8 - public website snapshot, static deobfuscation and generated backend scaffold",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
