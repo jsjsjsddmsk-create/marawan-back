@@ -1,4 +1,4 @@
-// MARAWAN APP V7 — Node.js 20+ (Playwright browser rendering with HTTP fallback)
+// MARAWAN APP V12 — Node.js 20+ (Chromium-required visual capture)
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
@@ -21,7 +21,7 @@ const MAX_TOTAL = 30 * 1024 * 1024;
 const MAX_PAGES = 12;
 const MAX_ASSETS = 140;
 const TIMEOUT = 15000;
-const BROWSER_MODE = String(process.env.BROWSER_RENDERING || 'auto').toLowerCase();
+const BROWSER_MODE = String(process.env.BROWSER_RENDERING || 'required').toLowerCase();
 const BROWSER_PAGE_TIMEOUT = 20000;
 let browserPromise = null;
 let browserUnavailableReason = null;
@@ -234,10 +234,11 @@ async function renderPublicPage(raw){
   const browser=await getBrowser();
   if(!browser) return null;
   await assertPublic(new URL(raw));
-  const context=await browser.newContext({ignoreHTTPSErrors:false,javaScriptEnabled:true,serviceWorkers:'block'});
+  const context=await browser.newContext({ignoreHTTPSErrors:false,javaScriptEnabled:true,serviceWorkers:'block',viewport:{width:1440,height:1000}});
   const page=await context.newPage();
+  const captured=new Map();
   page.setDefaultNavigationTimeout(BROWSER_PAGE_TIMEOUT);
-  page.setDefaultTimeout(8000);
+  page.setDefaultTimeout(10000);
   await page.route('**/*',async route=>{
     try{
       const u=new URL(route.request().url());
@@ -247,16 +248,42 @@ async function renderPublicPage(raw){
       return route.continue();
     }catch{return route.abort('blockedbyclient');}
   });
+  // Capture the exact public assets the browser successfully loaded, including assets
+  // requested dynamically by SPA frameworks after the initial HTML response.
+  page.on('response',response=>{
+    try{
+      const req=response.request(), type=req.resourceType(), url=response.url();
+      if(!['stylesheet','script','image','font','media','manifest','fetch','xhr'].includes(type)) return;
+      if(captured.size>=MAX_ASSETS) return;
+      const task=(async()=>{
+        if(!response.ok()) return null;
+        const headers=await response.allHeaders();
+        const body=await response.body();
+        if(!body || body.length>MAX_FILE) return null;
+        return {url,type:headers['content-type']||'',buffer:body,kind:type};
+      })().catch(()=>null);
+      captured.set(url,task);
+    }catch{}
+  });
   try{
     const response=await page.goto(raw,{waitUntil:'domcontentloaded',timeout:BROWSER_PAGE_TIMEOUT});
     if(!response) throw new Error('Browser navigation returned no response.');
     const status=response.status();
     if(status>=400) throw Object.assign(new Error(`Remote server returned HTTP ${status}.`),{status});
-    // Give client-side applications a short bounded window to hydrate.
-    try{await page.waitForLoadState('networkidle',{timeout:5000});}catch{}
-    try{await page.waitForTimeout(700);}catch{}
+    try{await page.waitForLoadState('load',{timeout:10000});}catch{}
+    try{await page.waitForLoadState('networkidle',{timeout:7000});}catch{}
+    // Allow hydration, delayed components and lazy-loaded images to settle.
+    try{await page.waitForTimeout(1800);}catch{}
+    try{await page.evaluate(async()=>{const step=Math.max(500,Math.floor(innerHeight*.8));for(let y=0;y<document.body.scrollHeight;y+=step){scrollTo(0,y);await new Promise(r=>setTimeout(r,90));}scrollTo(0,0);});}catch{}
+    try{await page.waitForTimeout(900);}catch{}
     const html=await page.content();
-    return {text:html,url:page.url(),status,type:'text/html; charset=utf-8',title:await page.title().catch(()=>''),rendered:true};
+    const capturedAssets=[];
+    for(const task of captured.values()){
+      const item=await task;
+      if(item)capturedAssets.push(item);
+      if(capturedAssets.length>=MAX_ASSETS)break;
+    }
+    return {text:html,url:page.url(),status,type:'text/html; charset=utf-8',title:await page.title().catch(()=>''),rendered:true,capturedAssets};
   }finally{await context.close().catch(()=>{});}
 }
 async function getPageSnapshot(raw){
@@ -269,7 +296,7 @@ async function getPageSnapshot(raw){
       browserUnavailableReason=browserUnavailableReason||e.message;
     }
   }
-  if(BROWSER_MODE==='required') throw new Error('Browser rendering is required but Chromium could not start. Run npm run install:browser and install host OS dependencies.');
+  if(BROWSER_MODE==='required') throw new Error('Chromium visual rendering is unavailable on this host. Install the supplied Docker image or install Chromium and its Linux dependencies. Details: '+(browserUnavailableReason||'unknown browser startup error'));
   return fetchRemote(raw);
 }
 function closeBrowser(){
@@ -297,6 +324,9 @@ async function buildSnapshot(raw){
       const {refs,effectiveBase}=collectPageRefs(r.text,r.url);page.effectiveBase=effectiveBase;
       $('a[href]').each((_,e)=>{try{const u=new URL($(e).attr('href'),effectiveBase);u.hash='';if(u.origin===origin&&!seenPages.has(u.href)&&queue.length+pages.length<MAX_PAGES)queue.push(u.href);}catch{}});
       for(const ref of refs){if(!resourceMap.has(ref.url)&&resourceMap.size<MAX_ASSETS)resourceMap.set(ref.url,{url:ref.url,kind:ref.kind});}
+      for(const asset of (r.capturedAssets||[])){
+        if(!resourceMap.has(asset.url)&&resourceMap.size<MAX_ASSETS)resourceMap.set(asset.url,{url:asset.url,kind:asset.kind==='stylesheet'?'style':asset.kind==='script'?'script':'asset',captured:asset});
+      }
     }catch(e){errors.push({url:pageUrl,error:e.message});}
   }
   const files=new Map(),urlToPath=new Map();
@@ -304,7 +334,7 @@ async function buildSnapshot(raw){
   for(const [url,meta] of resourceMap){
     if(Date.now()-startedAt>SCAN_BUDGET){errors.push({url,error:'Scan time budget reached; remaining assets were skipped.'});break;}
     try{
-      const r=await fetchRemote(url,true);
+      const r=meta.captured ? {buffer:meta.captured.buffer,type:meta.captured.type,url:meta.captured.url} : await fetchRemote(url,true);
       if(total+r.buffer.length>MAX_TOTAL){errors.push({url,error:'Total snapshot size limit reached.'});continue;}
       total+=r.buffer.length;
       const kind=meta.kind==='style'?'style':meta.kind==='script'?'script':'asset';
@@ -368,7 +398,8 @@ async function buildSnapshot(raw){
     $('a[href]').each((_,el)=>{
       try{const abs=new URL($(el).attr('href'),effectiveBase);abs.hash='';const target=pagePathMap.get(abs.href);if(target)$(el).attr('href',rel(filePath,target));}catch{}
     });
-    const html='<!DOCTYPE html>\n'+$.html();files.set(filePath,Buffer.from(html));
+    let serialized=$.html().replace(/^\\s*<!doctype\\s+html\\s*>/i,'');
+    const html='<!DOCTYPE html>\\n'+serialized;files.set(filePath,Buffer.from(html));
     page.localPath=filePath;page.outputBytes=Buffer.byteLength(html);
   });
   return {pages,files,errors,resourceCount:resourceMap.size,totalBytes:total,assetCount:[...resourceMap.values()].filter(x=>x.path).length,browserRendered:pages.some(p=>p.rendered)};
@@ -410,10 +441,10 @@ async function route(req,res){
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/api/health') {
     const browser = BROWSER_MODE === 'off' ? null : await getBrowser();
-    return send(res, 200, { ok:true, service:'MARAWAN APP', version:'8.0.0', node:process.version,
+    return send(res, 200, { ok:true, service:'MARAWAN APP', version:'12.0.0', node:process.version,
       limits:{pages:MAX_PAGES,assets:MAX_ASSETS,fileBytes:MAX_FILE,totalBytes:MAX_TOTAL},
       engines:['Cheerio HTML parser','Acorn JavaScript AST','PostCSS','Prettier','Lua parser','Static escape decoder','Text-only Base64 decoder','Prettier formatter','Generated Node.js starter backend','JSZip','HTTP snapshot engine',...(browser?['Playwright Chromium']:[])],
-      browserRendering:!!browser, browserMode:BROWSER_MODE, browserUnavailableReason, snapshotCacheMinutes:SNAPSHOT_TTL/60000 });
+      browserRendering:!!browser, browserMode:BROWSER_MODE, browserRequiredForScans:BROWSER_MODE==='required', browserUnavailableReason, snapshotCacheMinutes:SNAPSHOT_TTL/60000 });
   }
   if (req.method === 'POST' && url.pathname === '/api/analyze') {
     if (rateLimit(req,res)) return;
@@ -498,7 +529,7 @@ process.on('SIGTERM',()=>server.close(()=>process.exit(0)));
     zip.file('backend/.gitignore','node_modules/\n.env\ndata/store.json\n');
     zip.file('backend/data/.gitkeep','');
     zip.file('backend/README.txt', `MARAWAN GENERATED BACKEND v2\n\nThis is a new runnable backend scaffold, not the private backend belonging to the scanned website. Public website downloads cannot reveal private server source, private databases, secrets, or authenticated application logic.\n\nREQUIREMENTS: Node.js 20+ (no external npm dependencies).\nSTART: cd backend && copy .env.example to .env, set a strong API_KEY, then npm start. On Linux/macOS: cp .env.example .env\nHEALTH: GET /api/health\nINFO: GET /api/info\nDATA: GET /api/data/:collection\nCREATE: POST /api/data/:collection (JSON body; Bearer API_KEY required)\nUPDATE: PATCH /api/data/:collection/:id (Bearer API_KEY required)\nDELETE: DELETE /api/data/:collection/:id (Bearer API_KEY required)\n\nRecords persist in backend/data/store.json. Back up this file. For production, use HTTPS, a managed database, hosting-level secrets, backups, and a restrictive CORS policy. The generated backend is a functional starter API, not an automatic reconstruction of the target site's business logic.`);
-    zip.file('MARAWAN-REPORT.json',JSON.stringify({tool:'MARAWAN APP',version:'8.0.0',target:snap.pages[0].url,createdAt:new Date().toISOString(),
+    zip.file('MARAWAN-REPORT.json',JSON.stringify({tool:'MARAWAN APP',version:'12.0.0',target:snap.pages[0].url,createdAt:new Date().toISOString(),
       pages:snap.pages.map(p=>({url:p.url,path:p.localPath,title:p.title,rendered:!!p.rendered})),browserRendered:!!snap.browserRendered,assetCount:snap.assetCount,totalBytes:snap.totalBytes,
       fileCount:snap.files.size,errors:snap.errors,limitations:['Public client-side snapshot only.','No private server-side source, database, login-only content or runtime-generated state. A separate starter backend scaffold is included; it is not the target site backend.','If Chromium is unavailable, HTTP fallback may miss JavaScript-rendered content.']},null,2));
     const buffer = await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:6}});
