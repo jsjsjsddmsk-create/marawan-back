@@ -1,4 +1,4 @@
-// MARAWAN APP V12 — Node.js 20+ (Chromium-required visual capture)
+// MARAWAN APP V7 — Node.js 20+ (Playwright browser rendering with HTTP fallback)
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
@@ -21,7 +21,7 @@ const MAX_TOTAL = 30 * 1024 * 1024;
 const MAX_PAGES = 12;
 const MAX_ASSETS = 140;
 const TIMEOUT = 15000;
-const BROWSER_MODE = String(process.env.BROWSER_RENDERING || 'required').toLowerCase();
+const BROWSER_MODE = String(process.env.BROWSER_RENDERING || 'auto').toLowerCase();
 const BROWSER_PAGE_TIMEOUT = 20000;
 let browserPromise = null;
 let browserUnavailableReason = null;
@@ -296,7 +296,7 @@ async function getPageSnapshot(raw){
       browserUnavailableReason=browserUnavailableReason||e.message;
     }
   }
-  if(BROWSER_MODE==='required') throw new Error('Chromium visual rendering is unavailable on this host. Install the supplied Docker image or install Chromium and its Linux dependencies. Details: '+(browserUnavailableReason||'unknown browser startup error'));
+  if(BROWSER_MODE==='required') throw new Error('Browser rendering is required but Chromium could not start. Run npm run install:browser and install host OS dependencies.');
   return fetchRemote(raw);
 }
 function closeBrowser(){
@@ -398,8 +398,7 @@ async function buildSnapshot(raw){
     $('a[href]').each((_,el)=>{
       try{const abs=new URL($(el).attr('href'),effectiveBase);abs.hash='';const target=pagePathMap.get(abs.href);if(target)$(el).attr('href',rel(filePath,target));}catch{}
     });
-    let serialized=$.html().replace(/^\\s*<!doctype\\s+html\\s*>/i,'');
-    const html='<!DOCTYPE html>\\n'+serialized;files.set(filePath,Buffer.from(html));
+    const html='<!DOCTYPE html>\n'+$.html();files.set(filePath,Buffer.from(html));
     page.localPath=filePath;page.outputBytes=Buffer.byteLength(html);
   });
   return {pages,files,errors,resourceCount:resourceMap.size,totalBytes:total,assetCount:[...resourceMap.values()].filter(x=>x.path).length,browserRendered:pages.some(p=>p.rendered)};
@@ -441,10 +440,10 @@ async function route(req,res){
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/api/health') {
     const browser = BROWSER_MODE === 'off' ? null : await getBrowser();
-    return send(res, 200, { ok:true, service:'MARAWAN APP', version:'12.0.0', node:process.version,
+    return send(res, 200, { ok:true, service:'MARAWAN APP', version:'10.0.0', node:process.version,
       limits:{pages:MAX_PAGES,assets:MAX_ASSETS,fileBytes:MAX_FILE,totalBytes:MAX_TOTAL},
       engines:['Cheerio HTML parser','Acorn JavaScript AST','PostCSS','Prettier','Lua parser','Static escape decoder','Text-only Base64 decoder','Prettier formatter','Generated Node.js starter backend','JSZip','HTTP snapshot engine',...(browser?['Playwright Chromium']:[])],
-      browserRendering:!!browser, browserMode:BROWSER_MODE, browserRequiredForScans:BROWSER_MODE==='required', browserUnavailableReason, snapshotCacheMinutes:SNAPSHOT_TTL/60000 });
+      browserRendering:!!browser, browserMode:BROWSER_MODE, browserUnavailableReason, snapshotCacheMinutes:SNAPSHOT_TTL/60000 });
   }
   if (req.method === 'POST' && url.pathname === '/api/analyze') {
     if (rateLimit(req,res)) return;
@@ -529,7 +528,7 @@ process.on('SIGTERM',()=>server.close(()=>process.exit(0)));
     zip.file('backend/.gitignore','node_modules/\n.env\ndata/store.json\n');
     zip.file('backend/data/.gitkeep','');
     zip.file('backend/README.txt', `MARAWAN GENERATED BACKEND v2\n\nThis is a new runnable backend scaffold, not the private backend belonging to the scanned website. Public website downloads cannot reveal private server source, private databases, secrets, or authenticated application logic.\n\nREQUIREMENTS: Node.js 20+ (no external npm dependencies).\nSTART: cd backend && copy .env.example to .env, set a strong API_KEY, then npm start. On Linux/macOS: cp .env.example .env\nHEALTH: GET /api/health\nINFO: GET /api/info\nDATA: GET /api/data/:collection\nCREATE: POST /api/data/:collection (JSON body; Bearer API_KEY required)\nUPDATE: PATCH /api/data/:collection/:id (Bearer API_KEY required)\nDELETE: DELETE /api/data/:collection/:id (Bearer API_KEY required)\n\nRecords persist in backend/data/store.json. Back up this file. For production, use HTTPS, a managed database, hosting-level secrets, backups, and a restrictive CORS policy. The generated backend is a functional starter API, not an automatic reconstruction of the target site's business logic.`);
-    zip.file('MARAWAN-REPORT.json',JSON.stringify({tool:'MARAWAN APP',version:'12.0.0',target:snap.pages[0].url,createdAt:new Date().toISOString(),
+    zip.file('MARAWAN-REPORT.json',JSON.stringify({tool:'MARAWAN APP',version:'10.0.0',target:snap.pages[0].url,createdAt:new Date().toISOString(),
       pages:snap.pages.map(p=>({url:p.url,path:p.localPath,title:p.title,rendered:!!p.rendered})),browserRendered:!!snap.browserRendered,assetCount:snap.assetCount,totalBytes:snap.totalBytes,
       fileCount:snap.files.size,errors:snap.errors,limitations:['Public client-side snapshot only.','No private server-side source, database, login-only content or runtime-generated state. A separate starter backend scaffold is included; it is not the target site backend.','If Chromium is unavailable, HTTP fallback may miss JavaScript-rendered content.']},null,2));
     const buffer = await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:6}});
