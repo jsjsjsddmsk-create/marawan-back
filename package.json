@@ -1,8 +1,8 @@
 {
   "name": "marawan-dump",
-  "version": "12.0.0",
+  "version": "10.0.0",
   "private": true,
-  "description": "MARAWAN APP V12 - Chromium-required website visual snapshot and code analysis",
+  "description": "MARAWAN APP - Website Extraction and Code Analysis Platform",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -10,8 +10,7 @@
     "check:server": "node --check server.js",
     "check:ui": "node scripts/check-ui.js",
     "test": "npm run check && npm run check:ui",
-    "install:browser": "playwright install chromium",
-    "install:browser:deps": "playwright install --with-deps chromium"
+    "install:browser": "playwright install chromium"
   },
   "engines": {
     "node": ">=20"
