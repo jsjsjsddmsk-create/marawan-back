@@ -384,23 +384,24 @@ function staticDecode(source){let out=String(source),notes=[];const apply=(name,
 async function analyze({source='',type='auto',decode=true}){
   source=String(source);if(source.length>2_000_000)throw Object.assign(new Error('Source is larger than 2 MB.'),{status:413});
   const t=type==='auto'?detect(source):type.toLowerCase();const findings=[];let formatted=null,decoded=decode===false?{text:source,notes:[]}:staticDecode(source);
+  const analysisSource=decoded.text;
   if(['js','javascript'].includes(t)){
-    try{let ast;try{ast=acorn.parse(source,{ecmaVersion:'latest',sourceType:'module',allowHashBang:true});}catch{ast=acorn.parse(source,{ecmaVersion:'latest',sourceType:'script',allowHashBang:true});}let functions=0,calls=0,imports=0,strings=0;
+    try{let ast;try{ast=acorn.parse(analysisSource,{ecmaVersion:'latest',sourceType:'module',allowHashBang:true});}catch{ast=acorn.parse(analysisSource,{ecmaVersion:'latest',sourceType:'script',allowHashBang:true});}let functions=0,calls=0,imports=0,strings=0;
       (function walk(n){if(!n||typeof n!=='object')return;if(/Function/.test(n.type))functions++;if(n.type==='CallExpression')calls++;if(n.type==='ImportDeclaration'||n.type==='ExportNamedDeclaration'&&n.source)imports++;if(n.type==='Literal'&&typeof n.value==='string')strings++;for(const v of Object.values(n)){if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==='object'&&typeof v.type==='string')walk(v);}})(ast);
       findings.push({engine:'Acorn AST',ok:true,message:`Valid JavaScript syntax. ${functions} function nodes, ${calls} call expressions, ${imports} module references, ${strings} string literals.`});
     }catch(e){findings.push({engine:'Acorn AST',ok:false,message:`Syntax issue at line ${e.loc?.line||'?'}: ${e.message}`});}
-    try{formatted=await prettier.format(source,{parser:'babel',semi:true,singleQuote:true});}catch(e){findings.push({engine:'Prettier',ok:false,message:e.message});}
+    try{formatted=await prettier.format(analysisSource,{parser:'babel',semi:true,singleQuote:true});}catch(e){findings.push({engine:'Prettier',ok:false,message:e.message});}
   }else if(t==='css'){
-    try{const root=postcss.parse(source);let rules=0,declarations=0;root.walkRules(()=>rules++);root.walkDecls(()=>declarations++);findings.push({engine:'PostCSS',ok:true,message:`Valid CSS parse. ${rules} rules and ${declarations} declarations.`});}catch(e){findings.push({engine:'PostCSS',ok:false,message:`Line ${e.line||'?'}: ${e.reason||e.message}`});}
-    try{formatted=await prettier.format(source,{parser:'css'});}catch(e){findings.push({engine:'Prettier',ok:false,message:e.message});}
+    try{const root=postcss.parse(analysisSource);let rules=0,declarations=0;root.walkRules(()=>rules++);root.walkDecls(()=>declarations++);findings.push({engine:'PostCSS',ok:true,message:`Valid CSS parse. ${rules} rules and ${declarations} declarations.`});}catch(e){findings.push({engine:'PostCSS',ok:false,message:`Line ${e.line||'?'}: ${e.reason||e.message}`});}
+    try{formatted=await prettier.format(analysisSource,{parser:'css'});}catch(e){findings.push({engine:'Prettier',ok:false,message:e.message});}
   }else if(t==='html'){
-    const $=cheerio.load(source);const missingAlt=$('img:not([alt])').length;findings.push({engine:'Cheerio HTML parser',ok:true,message:`${$(' *').length} elements, ${$('script').length} script tags, ${$('link[rel~="stylesheet"]').length} stylesheets.`});
+    const $=cheerio.load(analysisSource);const missingAlt=$('img:not([alt])').length;findings.push({engine:'Cheerio HTML parser',ok:true,message:`${$(' *').length} elements, ${$('script').length} script tags, ${$('link[rel~="stylesheet"]').length} stylesheets.`});
     findings.push({engine:'SEO / Accessibility',ok:!!$('title').text().trim()&&!missingAlt,message:`Title: ${$('title').text().trim()?'present':'missing'}; description: ${$('meta[name="description"]').attr('content')?'present':'missing'}; images missing alt: ${missingAlt}.`});
-    try{formatted=await prettier.format(source,{parser:'html'});}catch(e){findings.push({engine:'Prettier',ok:false,message:e.message});}
+    try{formatted=await prettier.format(analysisSource,{parser:'html'});}catch(e){findings.push({engine:'Prettier',ok:false,message:e.message});}
   }else if(t==='json'){
-    try{JSON.parse(source);findings.push({engine:'JSON.parse',ok:true,message:'Valid JSON.'});formatted=await prettier.format(source,{parser:'json'});}catch(e){findings.push({engine:'JSON.parse',ok:false,message:e.message});}
+    try{JSON.parse(analysisSource);findings.push({engine:'JSON.parse',ok:true,message:'Valid JSON.'});formatted=await prettier.format(analysisSource,{parser:'json'});}catch(e){findings.push({engine:'JSON.parse',ok:false,message:e.message});}
   }else if(t==='lua'||t==='luau'){
-    try{const ast=luaparse.parse(source,{luaVersion:'5.3',comments:true,scope:true});findings.push({engine:'Lua parser',ok:true,message:`Lua syntax parsed. ${ast.body.length} top-level statements.`});}catch(e){findings.push({engine:'Lua parser',ok:false,message:e.message});}
+    try{const ast=luaparse.parse(analysisSource,{luaVersion:'5.3',comments:true,scope:true});findings.push({engine:'Lua parser',ok:true,message:`Lua syntax parsed. ${ast.body.length} top-level statements.`});}catch(e){findings.push({engine:'Lua parser',ok:false,message:e.message});}
   }else{findings.push({engine:'Type detector',ok:true,message:`Detected ${t}. Static transforms available: ${decoded.notes.join(', ')||'none'}.`});}
   return {type:t,findings,formatted,decoded:decoded.text,transforms:decoded.notes,disclaimer:'Static analysis only. This tool does not execute downloaded or submitted code and cannot guarantee full deobfuscation.'};
 }
@@ -409,9 +410,9 @@ async function route(req,res){
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/api/health') {
     const browser = BROWSER_MODE === 'off' ? null : await getBrowser();
-    return send(res, 200, { ok:true, service:'MARAWAN APP', version:'7.0.0', node:process.version,
+    return send(res, 200, { ok:true, service:'MARAWAN APP', version:'8.0.0', node:process.version,
       limits:{pages:MAX_PAGES,assets:MAX_ASSETS,fileBytes:MAX_FILE,totalBytes:MAX_TOTAL},
-      engines:['Cheerio HTML parser','Acorn JavaScript AST','PostCSS','Prettier','Lua parser','JSZip','HTTP snapshot engine',...(browser?['Playwright Chromium']:[])],
+      engines:['Cheerio HTML parser','Acorn JavaScript AST','PostCSS','Prettier','Lua parser','Static escape decoder','Text-only Base64 decoder','Prettier formatter','Generated Node.js starter backend','JSZip','HTTP snapshot engine',...(browser?['Playwright Chromium']:[])],
       browserRendering:!!browser, browserMode:BROWSER_MODE, browserUnavailableReason, snapshotCacheMinutes:SNAPSHOT_TTL/60000 });
   }
   if (req.method === 'POST' && url.pathname === '/api/analyze') {
@@ -440,7 +441,7 @@ async function route(req,res){
       browserRendered:!!snap.browserRendered, assets:snap.assetCount,bytes:snap.totalBytes,files:snap.files.size,
       errors:snap.errors,findings:htmlAnalysis.findings,
       limits:{pages:MAX_PAGES,assets:MAX_ASSETS,fileBytes:MAX_FILE,totalBytes:MAX_TOTAL},
-      notes:['Snapshot includes publicly accessible client-side resources only.','Server-side code, databases, authenticated content and runtime-only data are not downloadable.',snap.browserRendered?'A real Chromium browser rendered the collected pages. Some interactive or delayed content may still be missed.':('Browser rendering was unavailable; HTTP fallback was used.'+(browserUnavailableReason?' Reason: '+browserUnavailableReason:'')), 'The ZIP export uses this exact scan result and does not repeat the scan.']});
+      notes:['Snapshot includes publicly accessible client-side resources only.','Server-side code, databases, authenticated content and runtime-only data are not downloadable.',snap.browserRendered?'A real Chromium browser rendered the collected pages. Some interactive or delayed content may still be missed.':('Browser rendering was unavailable; HTTP fallback was used.'+(browserUnavailableReason?' Reason: '+browserUnavailableReason:'')), 'The ZIP includes a separate runnable Node.js starter backend scaffold; it does not reproduce the target site backend or its data.','The ZIP export uses this exact scan result and does not repeat the scan.']});
   }
   if (req.method === 'POST' && url.pathname === '/api/export') {
     if (rateLimit(req,res)) return;
@@ -449,9 +450,57 @@ async function route(req,res){
     if (!snap) return send(res,410,{error:'This scan has expired or is unavailable. Run the scan again, then export within 15 minutes.'});
     const zip = new JSZip();
     for (const [name,data] of snap.files) zip.file(name,data);
-    zip.file('MARAWAN-REPORT.json',JSON.stringify({tool:'MARAWAN APP',version:'7.0.0',target:snap.pages[0].url,createdAt:new Date().toISOString(),
+    // Generated runnable application backend with persistent JSON storage and protected write routes.
+    zip.file('backend/package.json', JSON.stringify({name:'marawan-generated-backend',version:'2.0.0',private:true,description:'Runnable Node.js backend generated by MARAWAN APP',scripts:{start:'node server.js'},engines:{node:'>=20'}},null,2));
+    zip.file('backend/server.js', `// MARAWAN APP — generated application backend (Node.js 20+)
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST || '0.0.0.0';
+const API_KEY = process.env.API_KEY || '';
+const DB_DIR = path.join(__dirname, 'data');
+const DB_FILE = path.join(DB_DIR, 'store.json');
+const MAX_BODY = 1024 * 1024;
+const buckets = new Map();
+let store = {};
+const send = (res, code, data) => { const body = JSON.stringify(data); res.writeHead(code, {'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-length':Buffer.byteLength(body)}); res.end(body); };
+async function persist(){ await fs.mkdir(DB_DIR,{recursive:true}); const tmp=DB_FILE+'.tmp'; await fs.writeFile(tmp,JSON.stringify(store,null,2),'utf8'); await fs.rename(tmp,DB_FILE); }
+async function body(req){ let n=0, chunks=[]; for await(const c of req){ n+=c.length; if(n>MAX_BODY) throw Object.assign(new Error('Body too large (1 MB maximum).'),{status:413}); chunks.push(c); } if(!n)return {}; try { const v=JSON.parse(Buffer.concat(chunks).toString('utf8')); if(!v||Array.isArray(v)||typeof v!=='object') throw 0; return v; } catch { throw Object.assign(new Error('Send a valid JSON object.'),{status:400}); } }
+function limited(req,res){ const ip=req.socket.remoteAddress||'unknown', now=Date.now(); let b=buckets.get(ip)||{start:now,count:0}; if(now-b.start>60000)b={start:now,count:0}; b.count++; buckets.set(ip,b); if(b.count>100){send(res,429,{error:'Rate limit exceeded. Retry in one minute.'});return true;} return false; }
+function authorized(req){ if(!API_KEY)return false; const h=req.headers.authorization||''; const supplied=h.startsWith('Bearer ')?h.slice(7):''; return supplied.length===API_KEY.length && crypto.timingSafeEqual(Buffer.from(supplied),Buffer.from(API_KEY)); }
+function collectionName(s){ return /^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/.test(s); }
+const server=http.createServer(async(req,res)=>{
+ try {
+  if(limited(req,res))return;
+  const u=new URL(req.url,'http://localhost');
+  if(req.method==='OPTIONS'){res.writeHead(204,{'access-control-allow-methods':'GET,POST,PATCH,DELETE,OPTIONS','access-control-allow-headers':'content-type,authorization','access-control-max-age':'600'});return res.end();}
+  if(req.method==='GET'&&u.pathname==='/api/health')return send(res,200,{ok:true,service:'MARAWAN generated backend',storage:'persistent-json',uptime:Math.round(process.uptime()),time:new Date().toISOString()});
+  if(req.method==='GET'&&u.pathname==='/api/info')return send(res,200,{name:'MARAWAN API',version:'2.0.0',routes:['GET /api/health','GET /api/info','GET /api/data/:collection','POST /api/data/:collection','PATCH /api/data/:collection/:id','DELETE /api/data/:collection/:id'],writesRequireBearerKey:true});
+  const m=u.pathname.match(/^\\/api\\/data\\/([a-zA-Z][a-zA-Z0-9_-]{0,39})(?:\\/([a-f0-9-]{36}))?$/i);
+  if(!m)return send(res,404,{error:'Route not found'});
+  const collection=m[1], id=m[2]; store[collection] ||= [];
+  if(req.method==='GET'&&!id){const limit=Math.min(100,Math.max(1,Number(u.searchParams.get('limit')||50)));return send(res,200,{collection,count:store[collection].length,items:store[collection].slice(-limit).reverse()});}
+  if(!['POST','PATCH','DELETE'].includes(req.method))return send(res,405,{error:'Method not allowed'});
+  if(!authorized(req))return send(res,401,{error:'Write access requires Authorization: Bearer <API_KEY>. Set API_KEY in the backend environment.'});
+  if(req.method==='POST'&&!id){const data=await body(req);const item={id:crypto.randomUUID(),...data,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()};delete item.__proto__;store[collection].push(item);await persist();return send(res,201,{ok:true,item});}
+  const index=store[collection].findIndex(x=>x.id===id); if(index<0)return send(res,404,{error:'Record not found'});
+  if(req.method==='DELETE'){store[collection].splice(index,1);await persist();return send(res,200,{ok:true,deleted:id});}
+  const patch=await body(req); delete patch.id; delete patch.createdAt; store[collection][index]={...store[collection][index],...patch,updatedAt:new Date().toISOString()}; await persist(); return send(res,200,{ok:true,item:store[collection][index]});
+ } catch(e){console.error('[api]',e);return send(res,e.status||500,{error:e.status?e.message:'Internal server error'});}
+});
+(async()=>{try{await fs.mkdir(DB_DIR,{recursive:true});store=JSON.parse(await fs.readFile(DB_FILE,'utf8'));}catch(e){if(e.code!=='ENOENT')throw e;store={};await persist();}server.listen(PORT,HOST,()=>console.log('MARAWAN backend listening on '+HOST+':'+PORT));})();
+process.on('SIGTERM',()=>server.close(()=>process.exit(0)));
+`);
+    zip.file('backend/.env.example','PORT=3001\nHOST=0.0.0.0\nAPI_KEY=replace-with-a-long-random-secret\n');
+    zip.file('backend/.gitignore','node_modules/\n.env\ndata/store.json\n');
+    zip.file('backend/data/.gitkeep','');
+    zip.file('backend/README.txt', `MARAWAN GENERATED BACKEND v2\n\nThis is a new runnable backend scaffold, not the private backend belonging to the scanned website. Public website downloads cannot reveal private server source, private databases, secrets, or authenticated application logic.\n\nREQUIREMENTS: Node.js 20+ (no external npm dependencies).\nSTART: cd backend && copy .env.example to .env, set a strong API_KEY, then npm start. On Linux/macOS: cp .env.example .env\nHEALTH: GET /api/health\nINFO: GET /api/info\nDATA: GET /api/data/:collection\nCREATE: POST /api/data/:collection (JSON body; Bearer API_KEY required)\nUPDATE: PATCH /api/data/:collection/:id (Bearer API_KEY required)\nDELETE: DELETE /api/data/:collection/:id (Bearer API_KEY required)\n\nRecords persist in backend/data/store.json. Back up this file. For production, use HTTPS, a managed database, hosting-level secrets, backups, and a restrictive CORS policy. The generated backend is a functional starter API, not an automatic reconstruction of the target site's business logic.`);
+    zip.file('MARAWAN-REPORT.json',JSON.stringify({tool:'MARAWAN APP',version:'8.0.0',target:snap.pages[0].url,createdAt:new Date().toISOString(),
       pages:snap.pages.map(p=>({url:p.url,path:p.localPath,title:p.title,rendered:!!p.rendered})),browserRendered:!!snap.browserRendered,assetCount:snap.assetCount,totalBytes:snap.totalBytes,
-      fileCount:snap.files.size,errors:snap.errors,limitations:['Public client-side snapshot only.','No private server-side source, database, login-only content or runtime-generated state.','If Chromium is unavailable, HTTP fallback may miss JavaScript-rendered content.']},null,2));
+      fileCount:snap.files.size,errors:snap.errors,limitations:['Public client-side snapshot only.','No private server-side source, database, login-only content or runtime-generated state. A separate starter backend scaffold is included; it is not the target site backend.','If Chromium is unavailable, HTTP fallback may miss JavaScript-rendered content.']},null,2));
     const buffer = await zip.generateAsync({type:'nodebuffer',compression:'DEFLATE',compressionOptions:{level:6}});
     res.writeHead(200,{'Content-Type':'application/zip','Content-Disposition':'attachment; filename="marawan-website-snapshot.zip"','Content-Length':buffer.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
     return res.end(buffer);
